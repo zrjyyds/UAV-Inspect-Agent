@@ -30,9 +30,9 @@
 | DeepSeek API Key / `sk-*` | 未发现 |
 | RPC 令牌 / Bearer token | 未发现 |
 | DPAPI 密钥文件 | 未发现 |
-| 私钥材料（`BEGIN * PRIVATE KEY`） | 未发现 |
-| 内部绝对路径 `/workspace/code/as-24-zrj` | 已全部替换为 `/opt/uav-inspect-agent` |
-| Windows 绝对路径 `D:\基于…` | 已全部替换为 `$PSScriptRoot` / `<本仓库>` |
+| 私钥材料（PEM 私钥块） | 未发现 |
+| 内部绝对路径（原服务器项目根） | 已全部替换为 `/opt/uav-inspect-agent` |
+| 本机 Windows 绝对路径 | 已全部替换为 `$PSScriptRoot` / `<本仓库>` |
 | 私有服务器地址 / 账户 | 改为环境变量 `$env:UAV_SSH_HOST` / `$env:UAV_REMOTE_ROOT` |
 | 原始数据（bag/pcd/tsfile/npz/pth） | 未发现 |
 | 模型权重 | 未发现 |
