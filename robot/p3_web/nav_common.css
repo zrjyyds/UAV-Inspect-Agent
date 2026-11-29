@@ -1,0 +1,9 @@
+/* 工作台公共导航样式 — 以数据采集工作台为视觉基准（显式指定字体/行高，避免被各页 body 字体影响） */
+header.top nav.primary{justify-self:start;display:flex;gap:22px;margin:0;
+  font-family:Consolas,monospace;font-size:15px;line-height:21px}
+header.top nav.primary a{font-family:Consolas,monospace;font-size:15px;line-height:21px;font-weight:400;
+  color:#9fb3c8;text-decoration:none;padding:4px 2px;
+  border-bottom:2px solid transparent;transition:color .12s,border-color .12s}
+header.top nav.primary a:hover{color:#cfe4f7;border-bottom-color:#3d5a74}
+header.top nav.primary a.active{color:#7fd1ff;border-bottom:2px solid #7fd1ff}
+header.top nav.primary a.disabled{color:#5b6b7c;cursor:not-allowed;text-decoration:none}

@@ -1,0 +1,15 @@
+# secrets & runtime
+agent/config/model_config.json
+agent/config/model_secret.dpapi
+agent/config/robot_tool_token.txt
+robot/outputs/
+**/__pycache__/
+*.pyc
+
+# data & artifacts
+*.bag
+*.pcd
+*.tsfile
+*.bin
+*.npz
+*.pth

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>UAV-006 / P3-CAPTURE-03</title>
+<style>
+ body{margin:0;background:#0b1016;color:#d9e2ec;font:13px/1.4 Consolas,monospace;overflow:hidden}
+ header{padding:7px 12px;background:#121b26;border-bottom:1px solid #26364a;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+ header b{color:#7fd1ff}.ok{color:#62d38b}.bad{color:#ff7070}.warn{color:#f0c36d}
+ #wrap{display:flex;height:calc(100vh - 42px)} #left{flex:1;position:relative;min-width:300px}
+ canvas{width:100%;height:100%;display:block}
+ #panel{width:365px;background:#101923;border-left:1px solid #26364a;padding:10px;overflow:auto}
+ #panel section{margin-bottom:10px;border-bottom:1px solid #1e2d3d;padding-bottom:8px}
+ #panel label{display:block;margin:3px 0;color:#c9d6e5}
+ #panel .muted{color:#8aa0b8;font-size:11px}
+ button{background:#1f6feb;border:0;color:#fff;padding:5px 9px;border-radius:4px;cursor:pointer;margin:2px}
+ button:disabled{background:#334155;cursor:not-allowed}
+ input[type=range]{width:110px}
+ #log{height:95px;overflow:auto;background:#070b10;padding:4px;border:1px solid #1e2d3d;font-size:10px;white-space:pre-wrap}
+ #hint{position:absolute;left:10px;bottom:8px;color:#8aa0b8;font-size:11px}
+ #rendererr{position:absolute;left:20%;top:42%;color:#ff7070;font-size:16px;display:none}
+</style>
+</head>
+<body>
+<header>
+ <b>UAV-006 / P3-CAPTURE-03</b>
+ <span>capture <span id="state" class="warn">READY</span></span>
+ <span>socket <span id="socket" class="warn">CONNECTING</span></span>
+ <span>World <span id="world">-</span></span>
+ <span>scan <span id="scan">-</span></span>
+ <span>frame <span id="frame">-</span>/5</span>
+ <span>render <span id="identity">-</span></span>
+ <span>全量 <span id="full">-</span></span>
+ <span>传输 <span id="sent">-</span></span>
+ <span>last <span id="age">-</span>s</span>
+ <button id="start" disabled>开始所选场景采集</button><button id="backlive">返回实时</button>
+</header>
+<div id="wrap">
+ <div id="left"><canvas id="c"></canvas><div id="hint">鼠标拖动旋转 · 滚轮缩放 · 重置视角</div><div id="rendererr">RENDER_ERROR</div></div>
+ <aside id="panel">
+  <section>
+   <div><b>可采集场景</b> <span id="catalog" class="muted">loading...</span></div>
+   <div id="scenes"></div>
+   <div class="muted">勾选后按下列顺序执行；本轮最多 2 项。</div>
+   <button id="all">全选</button><button id="none">取消全选</button>
+   <div class="muted">selected=<span id="selcount">0</span> order=<span id="order">-</span></div>
+  </section>
+  <section>
+   <div><b>历史回放</b></div>
+   <div class="muted">选择 run / scene / frame，直接读磁盘真实帧，不启动 Gazebo。</div>
+   <select id="runs"></select>
+   <select id="hscene"><option>sceneA</option><option>sceneB</option></select>
+   <select id="hframe"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option></select>
+   <button id="loadframe">查看历史帧</button><button id="prev">上一帧</button><button id="next">下一帧</button>
+  </section>
+  <section>
+   <div>run_id: <span id="run">-</span></div>
+   <div>输出: <span id="out">-</span></div>
+   <div>Bag: <span id="bag">-</span></div>
+   <div>TsFile: <span id="tsfile">-</span></div>
+   <div>readback: <span id="readback">-</span></div>
+   <div>render: <span id="render">-</span></div>
+   <div>pose: <span id="pose">-</span></div>
+   <div>pose source: <span id="posesrc">-</span></div>
+   <div>trajectory: <span id="traj">NOT_AVAILABLE</span></div>
+   <div>mode: <span id="mode">GT</span> <button id="modebtn">切换到 XYZ</button></div>
+   <div>point size <input id="psize" type="range" min="1" max="6" value="2"><span id="psizev">2</span></div>
+   <button id="reset">重置视角</button>
+  </section>
+  <div id="log"></div>
+  <div class="muted">仅允许 catalog 中已审计的两项；不接受任意路径/命令，不控制 PX4。</div>
+ </aside>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const state={ws:null,latest:null,center:[0,0,0],dist:30,yaw:.6,pitch:.3,mode:'gt',psize:2,dragging:false,lx:0,ly:0,catalog:[],selected:[],job:false,captureStatus:'READY',viewMode:'LIVE_FOLLOW',replaySelection:null,renderIdentity:null,activeJob:null,requestSeq:0,wsRetry:0,socketState:'CONNECTING',lastFrameKey:null,historyRuns:[]};
+const colors={0:[255,0,255],1:[120,120,120],2:[220,60,60],3:[60,180,60]};
+function log(s){const e=$('log'); e.textContent=(new Date().toLocaleTimeString()+' '+s+'\n'+e.textContent).slice(0,6000);}
+function setState(s,cls='warn'){ $('state').textContent=s; $('state').className=cls; }
+function setErr(s){$('rendererr').style.display=s?'block':'none';$('rendererr').textContent=s||'';if(s)log('RENDER_ERROR '+s);}
+const c=$('c'); let gl=null;
+try{gl=c.getContext('webgl',{antialias:true});}catch(e){gl=null;}
+if(!gl){setErr('NO_WEBGL');setState('RENDER_ERROR','bad');}
+function resize(){const r=c.getBoundingClientRect(); const w=Math.max(1,Math.floor(r.width*devicePixelRatio)),h=Math.max(1,Math.floor(r.height*devicePixelRatio)); if(c.width!==w||c.height!==h){c.width=w;c.height=h; if(gl)gl.viewport(0,0,w,h);} }
+addEventListener('resize',resize); resize();
+let prog=null,posBuf=null,colBuf=null,aPos=-1,aCol=-1,uMVP=null,uSize=null;
+if(gl){
+ const vs=`attribute vec3 aPos;attribute vec3 aCol;uniform mat4 uMVP;uniform float uSize;varying vec3 vCol;void main(){vCol=aCol;gl_Position=uMVP*vec4(aPos,1.0);gl_PointSize=uSize;}`;
+ const fs=`precision mediump float;varying vec3 vCol;void main(){gl_FragColor=vec4(vCol,1.0);}`;
+ function sh(t,s){let x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw new Error('shader '+gl.getShaderInfoLog(x));return x;}
+ try{prog=gl.createProgram();gl.attachShader(prog,sh(gl.VERTEX_SHADER,vs));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw new Error('link '+gl.getProgramInfoLog(prog));gl.useProgram(prog);aPos=gl.getAttribLocation(prog,'aPos');aCol=gl.getAttribLocation(prog,'aCol');uMVP=gl.getUniformLocation(prog,'uMVP');uSize=gl.getUniformLocation(prog,'uSize');posBuf=gl.createBuffer();colBuf=gl.createBuffer();resize();log('WebGL ready');}catch(e){setErr(String(e));}
+}
+function matmul(a,b){let o=new Float32Array(16);for(let r=0;r<4;r++)for(let c=0;c<4;c++){o[c*4+r]=0;for(let k=0;k<4;k++)o[c*4+r]+=a[k*4+r]*b[c*4+k];}return o;}
+function perspective(fov,asp,n,f){let t=1/Math.tan(fov/2);return new Float32Array([t/asp,0,0,0,0,t,0,0,0,0,(f+n)/(n-f),-1,0,0,2*f*n/(n-f),0]);}
+function translate(x,y,z){return new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,x,y,z,1]);}
+function rotY(a){let c=Math.cos(a),s=Math.sin(a);return new Float32Array([c,0,-s,0,0,1,0,0,s,0,c,0,0,0,0,1]);}
+function rotX(a){let c=Math.cos(a),s=Math.sin(a);return new Float32Array([1,0,0,0,0,c,s,0,0,-s,c,0,0,0,0,1]);}
+function fit(){if(!state.latest||!state.latest.points||!state.latest.points.length)return;let lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];for(const p of state.latest.points)for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],p[k]);hi[k]=Math.max(hi[k],p[k]);}state.center=[(lo[0]+hi[0])/2,(lo[1]+hi[1])/2,(lo[2]+hi[2])/2];let span=Math.max(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2],1);state.dist=Math.max(8,span*1.6);state.yaw=.6;state.pitch=.28;log('fit span='+span.toFixed(2)+' dist='+state.dist.toFixed(2));}
+function draw(){
+ requestAnimationFrame(draw);
+ if(!gl){return;}
+ gl.clearColor(.03,.05,.07,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ if(!state.latest||!state.latest.points||!state.latest.points.length){return;}
+ const p=state.latest.points, ids=state.latest.semantic_id||[];
+ const n=Math.min(p.length,ids.length); const pos=new Float32Array(n*3),col=new Float32Array(n*3);
+ for(let i=0;i<n;i++){pos[i*3]=p[i][0]-state.center[0];pos[i*3+1]=p[i][1]-state.center[1];pos[i*3+2]=p[i][2]-state.center[2];let cc=state.mode==='gt'?(colors[ids[i]]||[255,255,255]):[80,190,255];col[i*3]=cc[0]/255;col[i*3+1]=cc[1]/255;col[i*3+2]=cc[2]/255;}
+ gl.bindBuffer(gl.ARRAY_BUFFER,posBuf);gl.bufferData(gl.ARRAY_BUFFER,pos,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(aPos);gl.vertexAttribPointer(aPos,3,gl.FLOAT,false,0,0);
+ gl.bindBuffer(gl.ARRAY_BUFFER,colBuf);gl.bufferData(gl.ARRAY_BUFFER,col,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(aCol);gl.vertexAttribPointer(aCol,3,gl.FLOAT,false,0,0);
+ const proj=perspective(.8,c.width/c.height,.1,500),view=matmul(rotX(state.pitch),rotY(state.yaw)),trans=translate(0,0,-state.dist),mvp=matmul(matmul(proj,trans),view);
+ gl.useProgram(prog);gl.uniformMatrix4fv(uMVP,false,mvp);gl.uniform1f(uSize,state.psize);gl.enable(gl.DEPTH_TEST);gl.drawArrays(gl.POINTS,0,n);
+ const err=gl.getError(); if(err){setErr('GL_ERROR '+err);} else {setErr('');}
+ $('render').textContent=`n=${n} draw=${(window.__p3debug?.draw_calls||0)+1} err=${err}`;
+ window.__p3debug={draw_calls:(window.__p3debug?.draw_calls||0)+1,uploaded_vertices:n,gl_error:err,center:state.center,dist:state.dist};
+}
+requestAnimationFrame(draw);
+function poseFor(m){const c=(state.catalog||[]).find(x=>x.scene_id===m.scene_id);const pose=m.sensor_pose||(c?c.sensor_pose:null);$('pose').textContent=pose?`STATIC_SENSOR ${pose.join(',')}`:'POSE_NOT_VERIFIED';$('posesrc').textContent=m.pose_provenance||(c?'catalog:'+c.world:'POSE_NOT_VERIFIED');$('traj').textContent='NOT_AVAILABLE (static sensor, no UAV flight)';}
+function renderFrame(m,source){
+ if(!m||!m.points||!m.points.length)return false;
+ if(source==='LIVE'&&state.viewMode==='REPLAY_LOCKED'){log('live frame ignored (REPLAY_LOCKED) '+m.scene_id+'/'+m.frame_index);return false;}
+ if(source==='LIVE'&&state.activeJob&&m.run_id&&m.run_id!==state.activeJob.run_id){log('old run frame ignored '+m.run_id);return false;}
+ const key=`${m.run_id||state.activeJob?.run_id||'?'}/${m.scene_id}/${m.frame_index}/${m.scan_id}`;
+ if(source==='LIVE'&&key===state.lastFrameKey)return false;
+ state.latest=m;state.lastFrameKey=key;
+ if(source==='LIVE'&&state.captureStatus!=='COMPLETE'&&state.captureStatus!=='PARTIAL'){state.captureStatus='LIVE';setState('LIVE','ok');}
+ state.renderIdentity={run_id:m.run_id||state.activeJob?.run_id||'?',scene_id:m.scene_id,frame_index:m.frame_index,scan_id:m.scan_id,source,frame_uid:m.frame_uid||key};
+ $('world').textContent=m.scene_id;$('scan').textContent=m.scan_id;$('frame').textContent=(m.frame_index??0)+1;$('full').textContent=m.full_point_count;$('sent').textContent=m.sent_point_count;
+ $('identity').textContent=state.renderIdentity.frame_uid;
+ poseFor(m);fit();log((source==='LIVE'?'LIVE ':'REPLAY ')+m.scene_id+' frame='+m.frame_index+' scan='+m.scan_id+' n='+m.sent_point_count);
+ if(source==='REPLAY'){state.viewMode='REPLAY_LOCKED';state.replaySelection={run_id:m.run_id,scene_id:m.scene_id,frame_index:m.frame_index};$('run').textContent=m.run_id;$('out').textContent=m.out||'';$('bag').textContent=m.bag||'';$('tsfile').textContent=m.tsfile||'';$('readback').textContent=m.readback||'';setState('REPLAY','ok');}
+ window.__p3identity=state.renderIdentity;
+ return true;
+}
+function status(m){
+ if(m.run_id){state.activeJob=state.activeJob||{};state.activeJob.run_id=m.run_id;if(state.viewMode!=='REPLAY_LOCKED')$('run').textContent=m.run_id;}
+ if(state.viewMode!=='REPLAY_LOCKED'){if(m.out)$('out').textContent=m.out;if(m.bag)$('bag').textContent=m.bag;if(m.tsfile)$('tsfile').textContent=m.tsfile;if(m.readback)$('readback').textContent=m.readback;}
+ state.captureStatus=m.status||state.captureStatus;
+ if(m.last_frame&&state.viewMode==='LIVE_FOLLOW')renderFrame(m.last_frame,'LIVE');
+ if(m.event==='JOB_STARTED'||m.status==='LOADING_WORLD')setState('LOADING_WORLD','warn');
+ else if(m.status==='COMPLETE'){setState(state.viewMode==='REPLAY_LOCKED'?'REPLAY':'COMPLETE','ok');}
+ else if(m.status==='PARTIAL'){setState('PARTIAL','bad');}
+ else if(m.status==='READY')setState('READY','warn');
+ if(m.event&&typeof m.event==='object')log('event '+JSON.stringify(m.event).slice(0,300));
+}
+function age(){if(!state.latest)return;$('age').textContent=((Date.now()/1000-(state.latest.received_at||Date.now()/1000))).toFixed(2);}
+setInterval(age,300);
+function setSocket(s,cls='warn'){state.socketState=s;$('socket').textContent=s;$('socket').className=cls;}
+function connect(){
+ if(state.ws&&(state.ws.readyState===WebSocket.OPEN||state.ws.readyState===WebSocket.CONNECTING))return;
+ const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');state.ws=ws;setSocket('CONNECTING');
+ ws.onopen=()=>{state.wsRetry=0;setSocket('CONNECTED','ok');log('WebSocket connected');};
+ ws.onclose=e=>{const was=state.ws;if(was!==ws)return;state.ws=null;setSocket('DISCONNECTED','bad');log(`WS close code=${e.code} reason=${e.reason||'-'} clean=${e.wasClean}`);
+  if(state.captureStatus==='COMPLETE'){setState(state.viewMode==='REPLAY_LOCKED'?'REPLAY':'COMPLETE','ok');return;}
+  if(state.viewMode==='REPLAY_LOCKED'){setState('REPLAY','ok');return;} // history remains usable offline
+  const delay=Math.min(10000,1000*Math.pow(2,state.wsRetry++));
+  setSocket('RECONNECTING','warn');log('WS reconnect in '+delay+'ms');setTimeout(connect,delay);
+ };
+ ws.onerror=()=>log('WebSocket error');
+ ws.onmessage=e=>{try{const m=JSON.parse(e.data);if(m.type==='frame'){if(state.activeJob&&m.run_id&&m.run_id!==state.activeJob.run_id){log('frame from old run ignored');return;}renderFrame(m,'LIVE');}else status(m);}catch(err){log('bad message');}};
+}
+async function loadCatalog(){const r=await fetch('/api/scenes');const j=await r.json();state.catalog=j.scenes||[];const box=$('scenes');box.innerHTML='';state.catalog.forEach((s,i)=>{const l=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.value=s.scene_id;cb.onchange=()=>{if(cb.checked){if(!state.selected.includes(s.scene_id))state.selected.push(s.scene_id);}else{state.selected=state.selected.filter(x=>x!==s.scene_id);}$('selcount').textContent=state.selected.length;$('order').textContent=state.selected.join(' → ')||'-';$('start').disabled=!(state.selected.length>0&&state.selected.length<=2);};l.appendChild(cb);l.appendChild(document.createTextNode(` ${s.display_name} [${s.scene_id}] ${s.annotated?'已标注':'未标注'} `));l.title=s.world;box.appendChild(l);});$('catalog').textContent=`${state.catalog.length} 项 / max ${j.max_scenes}`;log('catalog loaded');}
+$('all').onclick=()=>{$('scenes').querySelectorAll('input').forEach(x=>x.checked=true);state.selected=state.catalog.map(s=>s.scene_id);$('selcount').textContent=state.selected.length;$('order').textContent=state.selected.join(' → ');$('start').disabled=false;};
+$('none').onclick=()=>{$('scenes').querySelectorAll('input').forEach(x=>x.checked=false);state.selected=[];$('selcount').textContent=0;$('order').textContent='-';$('start').disabled=true;};
+$('start').onclick=async()=>{if(!state.selected.length)return;$('start').disabled=true;try{const r=await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scene_ids:state.selected})});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);state.viewMode='LIVE_FOLLOW';state.replaySelection=null;state.activeJob={run_id:j.run_id,requested_scene_ids:state.selected.slice()};state.lastFrameKey=null;$('bag').textContent='-';$('tsfile').textContent='-';$('readback').textContent='-';log('start '+j.run_id+' '+state.selected.join(','));setState('LOADING_WORLD','warn');}catch(e){log('start failed '+e);setState('ERROR','bad');}finally{setTimeout(()=>$('start').disabled=false,1500);}};
+$('modebtn').onclick=()=>{state.mode=state.mode==='gt'?'xyz':'gt';$('mode').textContent=state.mode==='gt'?'GT':'XYZ';$('modebtn').textContent=state.mode==='gt'?'切换到 XYZ':'切换到 GT';};
+$('psize').oninput=e=>{state.psize=parseFloat(e.target.value);$('psizev').textContent=e.target.value;};
+$('reset').onclick=()=>fit();
+function updateHistoryScenes(runId){const run=state.historyRuns.find(x=>x.run_id===runId);const scenes=run?run.scenes:[];const sel=$('hscene');sel.innerHTML='';for(const s of scenes){const o=document.createElement('option');o.value=s;o.textContent=s;sel.appendChild(o);}if(!scenes.length){const o=document.createElement('option');o.value='';o.textContent='no scenes';sel.appendChild(o);}}
+async function loadHistory(){const r=await fetch('/api/history');const j=await r.json();state.historyRuns=j.runs||[];const sel=$('runs');sel.innerHTML='';for(const x of state.historyRuns){let o=document.createElement('option');o.value=x.run_id;o.textContent=`${x.run_id} ${x.status}`;sel.appendChild(o);}if(sel.options.length){updateHistoryScenes(sel.value);}log('history loaded');}
+$('runs').onchange=()=>updateHistoryScenes($('runs').value);
+$('loadframe').onclick=async()=>{const run=$('runs').value,scene=$('hscene').value,hf=parseInt($('hframe').value);if(!run||!scene)return;const runMeta=state.historyRuns.find(x=>x.run_id===run);if(!runMeta||!runMeta.scenes.includes(scene)){log('replay rejected: scene not in run');setState('ERROR','bad');return;}const token=++state.requestSeq;const u=`/api/frame?run_id=${encodeURIComponent(run)}&scene_id=${encodeURIComponent(scene)}&frame=${hf}`;try{const r=await fetch(u);const j=await r.json();if(token!==state.requestSeq)return;if(!r.ok)throw new Error(j.error||r.status);if(j.run_id!==run||j.scene_id!==scene||j.frame_index!==hf)throw new Error('identity mismatch');if(!renderFrame(j,'REPLAY'))throw new Error('empty replay');}catch(e){log('replay failed '+e);setState('ERROR','bad');}};
+$('prev').onclick=()=>{$('hframe').value=String(Math.max(0,parseInt($('hframe').value)-1));$('loadframe').click();};
+$('next').onclick=()=>{$('hframe').value=String(Math.min(4,parseInt($('hframe').value)+1));$('loadframe').click();};
+$('backlive').onclick=()=>{state.viewMode='LIVE_FOLLOW';state.replaySelection=null;setState('LIVE','ok');log('view mode LIVE_FOLLOW');};
+c.onmousedown=e=>{state.dragging=true;state.lx=e.clientX;state.ly=e.clientY;};addEventListener('mouseup',()=>state.dragging=false);addEventListener('mousemove',e=>{if(!state.dragging)return;state.yaw+=(e.clientX-state.lx)*.008;state.pitch+=(e.clientY-state.ly)*.008;state.lx=e.clientX;state.ly=e.clientY;});c.onwheel=e=>{e.preventDefault();state.dist=Math.max(2,Math.min(300,state.dist*(1+e.deltaY*.001)));};
+loadCatalog();loadHistory();connect();
+</script>
+</body>
+</html>
+
+
+
+

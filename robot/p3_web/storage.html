@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>无人机自主巡检系统 · 数据存储</title>
+<link rel="stylesheet" href="/nav_common.css">
+<style>
+header.top{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:8px 14px;background:#0f1722;border-bottom:1px solid #26364a;column-gap:12px}
+header.top nav.primary{justify-self:start;display:flex;gap:22px;margin:0}
+header.top h1{grid-column:2;font-size:30px;margin:0;color:#e6f1ff;font-weight:700;letter-spacing:2px;text-align:center;white-space:nowrap}
+header.top .tools{justify-self:end;display:flex;gap:6px}
+header.top .fields{grid-column:1/-1;display:flex;gap:16px;align-items:center;margin-top:7px;font-size:12px;color:#8ea3b8;flex-wrap:wrap}
+body{margin:0;background:#080c12;color:#dbe7f3;font:12px/1.5 Consolas,monospace;overflow:hidden}
+.ok{color:#62d38b}.bad{color:#ff7070}.warn{color:#f0c36d}.k{color:#8ea3b8}
+main{display:flex;height:calc(100vh - 92px)}
+#left{width:52%;min-width:320px;max-width:85%;display:flex;flex-direction:column}
+#splitter{flex:0 0 6px;cursor:col-resize;background:#0f1722;border-left:1px solid #26364a;border-right:1px solid #26364a;position:relative}
+#splitter:hover,#splitter.drag{background:#1d3a55}
+#splitter::after{content:'';position:absolute;left:2px;top:50%;width:2px;height:28px;margin-top:-14px;background:#3d5a74;border-radius:1px}
+#right{flex:1;overflow:auto;padding:10px 14px;min-width:280px}
+#qbar{padding:8px 12px;border-bottom:1px solid #26364a;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+input,select,button{background:#111a24;color:#dbe7f3;border:1px solid #26364a;border-radius:4px;padding:3px 7px;font:inherit}
+button{cursor:pointer}button:hover{background:#17293c}
+input[type=text],input[type=number]{width:120px}
+#results{flex:1;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:11px}
+th,td{text-align:left;padding:3px 6px;border-bottom:1px solid #1b2836;white-space:nowrap;max-width:270px;overflow:hidden;text-overflow:ellipsis}
+th{color:#6f8296;font-weight:400;position:sticky;top:0;background:#0d1520}
+tr:hover{background:#132233;cursor:pointer}
+#pager{padding:6px 12px;border-top:1px solid #26364a;display:flex;gap:8px;align-items:center}
+h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#6f8296;margin:14px 0 6px}
+pre{background:#0b1219;border:1px solid #1b2836;border-radius:4px;padding:8px;max-height:240px;overflow:auto;white-space:pre-wrap;font-size:11px}
+details summary{cursor:pointer;color:#7fd1ff;font-size:11px;margin:6px 0}
+.tag{padding:1px 7px;border-radius:9px;font-size:10px}
+.tag.ok{background:#12351f;color:#62d38b}.tag.warn{background:#3a2c10;color:#f0c36d}.tag.bad{background:#3a1414;color:#ff7070}
+.jump{display:inline-flex;gap:6px;margin:6px 0}
+</style></head>
+<body>
+<header class="top">
+  <nav class="primary" data-nav></nav>
+  <h1>无人机自主巡检系统</h1>
+  <div class="tools"><button id="refresh">刷新</button></div>
+  <div class="fields">
+    <span id="ov">索引加载中…</span><span class="k">只读数据管理（无删除/覆盖）</span>
+  </div>
+</header>
+<main>
+  <div id="left">
+    <div id="qbar">
+      <select id="f-kind"><option value="all">全部类型</option><option value="bag">ROS Bag</option>
+        <option value="tsfile">TsFile</option><option value="pcd">PCD</option></select>
+      <input id="f-name" type="text" placeholder="文件名模糊">
+      <input id="f-path" type="text" placeholder="相对路径模糊">
+      <input id="f-exp" type="text" placeholder="实验编号">
+      <input id="f-scene" type="text" placeholder="场景名">
+      <input id="f-from" type="text" placeholder="起始日期 20261128">
+      <input id="f-to" type="text" placeholder="结束日期">
+      <select id="f-sort"><option value="mtime_desc">修改时间↓</option><option value="mtime_asc">修改时间↑</option>
+        <option value="size_desc">大小↓</option><option value="size_asc">大小↑</option>
+        <option value="name_asc">名称↑</option></select>
+      <button id="btn-search">查询</button><button id="btn-reset">重置</button>
+    </div>
+    <div id="results"><div class="k" style="padding:10px">加载中…</div></div>
+    <div id="pager"><span id="pageinfo" class="k">-</span>
+      <button id="prev">上一页</button><button id="next">下一页</button>
+      <span class="k">每页</span><select id="psize"><option>20</option><option>50</option><option>100</option></select></div>
+  </div>
+  <div id="splitter" title="拖拽调整左右面板宽度"></div>
+  <div id="right"><div class="k">从左侧选择资产查看详情</div></div>
+</main>
+<script src="/nav_common.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+let page=1, total=0, pages=0, curAsset=null;
+const esc=s=>String(s==null?'':s).replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));
+const fmt=n=>n==null?'-':(n>1e9?(n/1e9).toFixed(2)+' GB':n>1e6?(n/1e6).toFixed(1)+' MB':n>1e3?(n/1e3).toFixed(1)+' KB':n+' B');
+async function api(u){return (await fetch(u)).json();}
+
+async function loadOverview(){
+  const o=await api('/api/data/overview');
+  if(o.ok){const a=o.data.assets;
+    $('#ov').textContent=`Bag ${a.bags} · TsFile ${a.tsfiles} · PCD ${a.pcds} · 合计 ${fmt(a.total_size)} · 实验 ${o.data.experiments}`;}
+}
+function params(){
+  const p=new URLSearchParams();
+  const v=(id)=>$(id).value.trim();
+  if(v('#f-kind')!=='all')p.set('kind',v('#f-kind'));
+  [['name','#f-name'],['path','#f-path'],['experiment','#f-exp'],['scene','#f-scene'],
+   ['date_from','#f-from'],['date_to','#f-to'],['sort','#f-sort']].forEach(([k,id])=>{if(v(id))p.set(k,v(id));});
+  p.set('page',page); p.set('page_size',$('#psize').value);
+  return p.toString();
+}
+async function search(){
+  const r=await api('/api/data/search?'+params());
+  if(!r.ok){$('#results').innerHTML='<div class="bad" style="padding:10px">查询失败 '+esc(r.error)+'</div>';return;}
+  const d=r.data; total=d.total; pages=d.pages;
+  $('#pageinfo').textContent=`共 ${d.total} 条 · 第 ${d.page}/${d.pages||1} 页 · 筛选 ${JSON.stringify(d.filter)}`;
+  $('#results').innerHTML = d.items.length? `<table><tr><th>类型</th><th>名称</th><th>所属实验</th><th>场景</th><th>大小</th><th>采集时间</th><th>相对路径</th></tr>`+
+    d.items.map(i=>`<tr data-id="${esc(i.asset_id)}"><td>${i.kind}</td><td title="${esc(i.name)}">${esc(i.name)}</td>
+      <td>${esc(i.experiment)}</td><td>${esc(i.scene)}</td><td>${fmt(i.size)}</td>
+      <td class="${i.captured_at?'':'warn'}">${i.captured_at?esc(i.captured_at):'未知'}</td>
+      <td class="k" title="${esc(i.rel)}">${esc(i.rel)}</td></tr>`).join('')+`</table>`
+    : '<div class="k" style="padding:10px">没有匹配的资产（查询结果为空）</div>';
+  document.querySelectorAll('[data-id]').forEach(el=>el.onclick=()=>openAsset(el.dataset.id));
+}
+async function openAsset(id){
+  curAsset=id;
+  if(id.startsWith('bag:'))return showBag(id);
+  if(id.startsWith('tsfile:'))return showTs(id);
+  return showPcd(id);
+}
+function table(rows,cols){
+  if(!rows.length)return '<div class="k">无数据</div>';
+  return '<table><tr>'+cols.map(c=>`<th>${c}</th>`).join('')+'</tr>'+
+    rows.map(r=>'<tr>'+cols.map(c=>`<td>${esc(r[c])}</td>`).join('')+'</tr>').join('')+'</table>';
+}
+function jsonBlock(obj,label){return `<details><summary>${label}（原始 JSON）</summary><pre>${esc(JSON.stringify(obj,null,1)).slice(0,3000)}</pre></details>`;}
+
+async function showBag(id){
+  $('#right').innerHTML='<div class="k">读取 Bag…</div>';
+  const r=await api('/api/data/bag?asset_id='+encodeURIComponent(id));
+  if(!r.ok){$('#right').innerHTML='<span class="bad">失败 '+esc(r.error)+'</span>';return;}
+  const d=r.data;
+  const rows=Object.entries(d.topics).map(([t,v])=>({topic:t,type:v.type,count:v.count,freq:v.freq==null?'-':v.freq}));
+  $('#right').innerHTML=`<h2>ROS Bag 详情</h2>
+    <div>${esc(d.path)}</div>
+    <div>大小 <b>${fmt(d.size)}</b> · 时长 <b>${d.duration.toFixed(2)} s</b> · 消息 <b>${d.messages}</b>
+      · 读回 <span class="tag ${d.readback==='OK'?'ok':'bad'}">${d.readback}</span></div>
+    <div class="k">SHA256 ${esc(d.sha256)}</div>
+    <h2>Topic 统计（${rows.length}）</h2>${table(rows,['topic','type','count','freq'])}
+    <h2>按 Topic / 时间范围查询</h2>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+      <select id="b-topic">${Object.keys(d.topics).map(t=>`<option>${esc(t)}</option>`).join('')}</select>
+      <input id="b-start" type="text" placeholder="bag 时间起 (s)" style="width:130px">
+      <input id="b-end" type="text" placeholder="bag 时间止 (s)" style="width:130px">
+      <button id="b-q">查询</button></div>
+    <div id="b-out" class="k">选择 Topic 与时间范围后查询</div>
+    ${jsonBlock(d,'Bag 元数据')}`;
+  $('#b-q').onclick=async()=>{
+    const p=new URLSearchParams({asset_id:id,topic:$('#b-topic').value,
+      start:$('#b-start').value.trim(),end:$('#b-end').value.trim(),limit:5});
+    $('#b-out').textContent='查询中…';
+    const q=await api('/api/data/bag_topic?'+p);
+    if(!q.ok){$('#b-out').innerHTML='<span class="bad">'+esc(q.error)+'</span>';return;}
+    const x=q.data;
+    $('#b-out').innerHTML=`<div>匹配消息 <b>${x.matched}</b> · bag 起止 ${x.bag_start.toFixed(3)} → ${x.bag_end.toFixed(3)}</div>`+
+      table(x.samples.map(s=>({t:s.t,header_stamp:s.header_stamp??'-',frame:s.frame_id??'-',
+        width:s.width??'-',point_step:s.point_step??'-',fields:(s.fields||[]).join(',')})),
+        ['t','header_stamp','frame','width','point_step','fields']);
+  };
+}
+
+async function showTs(id){
+  $('#right').innerHTML='<div class="k">读取 TsFile…</div>';
+  const base=await api('/api/data/tsfile?asset_id='+encodeURIComponent(id)+'&offset=0&limit=3');
+  const pay=await api('/api/data/payload?asset_id='+encodeURIComponent(id));
+  if(!base.ok){$('#right').innerHTML='<span class="bad">失败 '+esc(base.error)+'</span>';return;}
+  const d=base.data, ps=pay.data||{};
+  const payTag = ps.status==='present'?'<span class="tag ok">外部载荷存在</span>'
+    : ps.status==='missing'?'<span class="tag bad">外部载荷缺失</span>'
+    : '<span class="tag warn">关联尚未验证</span>';
+  $('#right').innerHTML=`<h2>TsFile 详情</h2>
+    <div>${esc(d.path)} · 表 <b>${esc(d.table)}</b></div>
+    <div>索引大小 ${fmt(d.size)} · 外部载荷 ${payTag}
+      ${ps.payload_size?`· 载荷 ${fmt(ps.payload_size)} · 总存储 ${fmt(ps.total_size)}`:''}</div>
+    <div class="k">索引 SHA256 ${esc(d.sha256)}</div>
+    <div>查询方式 <b>${esc(d.query.method)}</b>${d.query.fallback?' · 已回退('+esc(d.query.fallback.method)+')':''}</div>
+    <h2>外部载荷关联</h2>
+    ${ps.status==='present'?`<div>帧数 <b>${ps.frames}</b> · offset/长度一致 <span class="tag ${ps.offsets_consistent?'ok':'bad'}">${ps.offsets_consistent}</span>
+      · 首帧 SHA256 校验 <span class="tag ${ps.sha256_verified?'ok':'bad'}">${ps.sha256_verified}</span></div>
+      <div class="k">载荷路径 ${esc(ps.payload_path)}</div>`
+      : `<div class="k">${esc(ps.reason||'')}</div><div class="k">已检查: ${esc((ps.checked||[]).join(' | '))}</div>`}
+    <h2>字段合同（20 列）</h2><div class="k">${esc((d.column_names||[]).join(', '))}</div>
+    <h2>时间范围查询</h2>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+      <input id="t-start" type="text" placeholder="起" style="width:120px">
+      <input id="t-end" type="text" placeholder="止" style="width:120px">
+      <select id="t-unit"><option value="sim">仿真时间</option><option value="ns">原始纳秒</option></select>
+      <button id="t-q">查询</button><button id="t-frame">读取首帧</button></div>
+    <div id="t-out" class="k">输入时间范围（留空=全范围）后查询</div>
+    ${jsonBlock({payload:ps,query:d.query},'TsFile 元数据')}`;
+  $('#t-q').onclick=async()=>{
+    const p=new URLSearchParams({asset_id:id,start:$('#t-start').value.trim(),
+      end:$('#t-end').value.trim(),unit:$('#t-unit').value,page:1,page_size:10});
+    $('#t-out').textContent='查询中…';
+    const q=await api('/api/data/tsfile_time?'+p);
+    if(!q.ok){$('#t-out').innerHTML='<span class="bad">'+esc(q.error)+
+      (q.error==='invalid_time_range'?'（起止时间顺序非法）':'')+'</span>';return;}
+    const x=q.data;
+    $('#t-out').innerHTML=`<div>时间列 <b>${esc(x.time_column)}</b> · 范围 ${x.time_range.min} → ${x.time_range.max}
+      (仿真 ${x.time_range.min_sim_s} → ${x.time_range.max_sim_s}) · 命中 <b>${x.total}</b> 条</div>
+      <div class="k">${esc(x.query_method)}</div>`+
+      table(x.items,Object.keys(x.items[0]||{}));
+  };
+  $('#t-frame').onclick=async()=>{
+    $('#t-out').textContent='读取帧…';
+    const f=await api('/api/data/frame?asset_id='+encodeURIComponent(id)+'&index=0');
+    if(!f.ok){$('#t-out').innerHTML='<span class="bad">'+esc(f.error)+'</span>';return;}
+    $('#t-out').innerHTML=`<h2>首帧读回</h2>
+      <div>帧 0/${f.frames_total} · offset ${f.data_offset} · 存储 ${fmt(f.stored_size)} · 原始 ${fmt(f.original_size)}</div>
+      <div>SHA256 校验 <span class="tag ${f.sha256_match?'ok':'bad'}">${f.sha256_match}</span></div>
+      <div class="k">declared ${esc(f.declared_sha256)}<br/>actual&nbsp;&nbsp; ${esc(f.actual_sha256)}</div>
+      <h2>点字段</h2>${table(f.point_fields,['name','offset','datatype','count'])}
+      <div class="jump"><button onclick="location.href='/preview?asset_id='+encodeURIComponent(curAsset)+'&index=0'">三维预览该帧</button></div>`;
+  };
+}
+
+async function showPcd(id){
+  $('#right').innerHTML='<div class="k">读取 PCD…</div>';
+  const r=await api('/api/data/pcd?asset_id='+encodeURIComponent(id));
+  if(!r.ok){$('#right').innerHTML='<span class="bad">失败 '+esc(r.error)+'</span>';return;}
+  const d=r.data;
+  $('#right').innerHTML=`<h2>PCD 详情</h2><div>${esc(d.path)}</div>
+    <div>类别 <b>${esc(d.kind_detail)}</b> · 点数 <b>${d.points}</b> · 大小 ${fmt(d.size)}</div>
+    <div>字段 ${esc((d.fields||[]).join(','))} · 数据 ${esc(d.data_type)}</div>
+    <div>范围 x[${esc(d.x)}] y[${esc(d.y)}] z[${esc(d.z)}]</div>
+    <div class="k">SHA256 ${esc(d.sha256)}</div>
+    <div class="jump"><button id="p-int">完整性校验</button>
+      <button onclick="location.href='/preview?asset_id='+encodeURIComponent(curAsset)">去三维预览</button>
+      <button onclick="location.href='/semantic'">去语义感知</button>
+      <button onclick="location.href='/planning'">去路径规划</button></div>
+    <div id="p-out"></div>${jsonBlock(d,'PCD 元数据')}`;
+  $('#p-int').onclick=async()=>{
+    const v=await api('/api/data/integrity?asset_id='+encodeURIComponent(id));
+    $('#p-out').innerHTML='<h2>完整性校验</h2><pre>'+esc(JSON.stringify(v.data||v,null,1)).slice(0,1500)+'</pre>';
+  };
+}
+$('#btn-search').onclick=()=>{page=1;search();};
+$('#btn-reset').onclick=()=>{['#f-name','#f-path','#f-exp','#f-scene','#f-from','#f-to'].forEach(id=>$(id).value='');
+  $('#f-kind').value='all';$('#f-sort').value='mtime_desc';page=1;search();};
+$('#prev').onclick=()=>{if(page>1){page--;search();}};
+$('#next').onclick=()=>{if(page<pages){page++;search();}};
+$('#psize').onchange=()=>{page=1;search();};
+$('#refresh').onclick=()=>{// ---- 左右面板宽度可调（拖拽分隔条）----
+(function(){
+  const left=document.getElementById('left'), sp=document.getElementById('splitter'),
+        wrap=document.querySelector('main');
+  const KEY='p3_storage_left_pct';
+  function apply(pct){
+    const v=Math.min(85,Math.max(18,pct));
+    left.style.width=v+'%';
+    return v;
+  }
+  const saved=parseFloat(localStorage.getItem(KEY)||'0');
+  if(saved>0) apply(saved);
+  let dragging=false;
+  function onMove(ev){
+    if(!dragging) return;
+    const r=wrap.getBoundingClientRect();
+    const x=(ev.touches?ev.touches[0].clientX:ev.clientX)-r.left;
+    apply(x/r.width*100);
+  }
+  function onUp(){
+    if(!dragging) return;
+    dragging=false; sp.classList.remove('drag');
+    document.body.style.cursor='';
+    localStorage.setItem(KEY, String(parseFloat(left.style.width)||52));
+    window.dispatchEvent(new Event('resize'));
+  }
+  sp.addEventListener('mousedown',e=>{e.preventDefault();dragging=true;sp.classList.add('drag');document.body.style.cursor='col-resize';});
+  sp.addEventListener('touchstart',e=>{dragging=true;sp.classList.add('drag');},{passive:true});
+  window.addEventListener('mousemove',onMove);
+  window.addEventListener('touchmove',onMove,{passive:true});
+  window.addEventListener('mouseup',onUp);
+  window.addEventListener('touchend',onUp);
+})();
+
+loadOverview();search();};
+// ---- 左右面板宽度可调（拖拽分隔条）----
+(function(){
+  const left=document.getElementById('left'), sp=document.getElementById('splitter'),
+        wrap=document.querySelector('main');
+  const KEY='p3_storage_left_pct';
+  function apply(pct){
+    const v=Math.min(85,Math.max(18,pct));
+    left.style.width=v+'%';
+    return v;
+  }
+  const saved=parseFloat(localStorage.getItem(KEY)||'0');
+  if(saved>0) apply(saved);
+  let dragging=false;
+  function onMove(ev){
+    if(!dragging) return;
+    const r=wrap.getBoundingClientRect();
+    const x=(ev.touches?ev.touches[0].clientX:ev.clientX)-r.left;
+    apply(x/r.width*100);
+  }
+  function onUp(){
+    if(!dragging) return;
+    dragging=false; sp.classList.remove('drag');
+    document.body.style.cursor='';
+    localStorage.setItem(KEY, String(parseFloat(left.style.width)||52));
+    window.dispatchEvent(new Event('resize'));
+  }
+  sp.addEventListener('mousedown',e=>{e.preventDefault();dragging=true;sp.classList.add('drag');document.body.style.cursor='col-resize';});
+  sp.addEventListener('touchstart',e=>{dragging=true;sp.classList.add('drag');},{passive:true});
+  window.addEventListener('mousemove',onMove);
+  window.addEventListener('touchmove',onMove,{passive:true});
+  window.addEventListener('mouseup',onUp);
+  window.addEventListener('touchend',onUp);
+})();
+
+loadOverview();search();
+</script>
+</body></html>

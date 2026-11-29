@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>无人机自主巡检系统 · 点云预览</title>
+<link rel="stylesheet" href="/nav_common.css">
+<style>
+header.top{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:8px 14px;background:#0f1722;border-bottom:1px solid #26364a;column-gap:12px}
+header.top nav.primary{justify-self:start;display:flex;gap:22px;margin:0}
+header.top h1{grid-column:2;font-size:30px;margin:0;color:#e6f1ff;font-weight:700;letter-spacing:2px;text-align:center;white-space:nowrap}
+header.top .tools{justify-self:end;display:flex;gap:6px}
+header.top .fields{grid-column:1/-1;display:flex;gap:16px;align-items:center;margin-top:7px;font-size:12px;color:#8ea3b8;flex-wrap:wrap}
+body{margin:0;background:#080c12;color:#dbe7f3;font:12px/1.5 Consolas,monospace;overflow:hidden}
+main{display:flex;height:calc(100vh - 92px)}
+#wrap{flex:1;position:relative;border-right:1px solid #26364a}
+canvas{display:block;width:100%;height:100%;cursor:grab}
+#wrap.dragging canvas{cursor:grabbing}
+aside{width:340px;background:#0d1520;padding:10px 12px;overflow:auto}
+h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#6f8296;margin:14px 0 6px}
+input,select,button{background:#111a24;color:#dbe7f3;border:1px solid #26364a;border-radius:4px;padding:3px 7px;font:inherit}
+button{cursor:pointer}button:hover{background:#17293c}
+.k{color:#8ea3b8}code{background:#111a24;padding:1px 5px;border-radius:3px;color:#7fd1ff}
+.tag{padding:1px 7px;border-radius:9px;font-size:10px}
+.tag.ok{background:#12351f;color:#62d38b}.tag.bad{background:#3a1414;color:#ff7070}.tag.warn{background:#3a2c10;color:#f0c36d}
+#hint{position:absolute;left:12px;bottom:10px;font-size:11px;color:#6f8296}
+.row{display:flex;gap:6px;align-items:center;margin:4px 0;flex-wrap:wrap}
+</style></head>
+<body>
+<header class="top">
+  <nav class="primary" data-nav></nav>
+  <h1>无人机自主巡检系统</h1>
+  <div class="tools"><button id="reset">重置视角</button><button id="top">俯视</button><button id="back">返回数据存储</button></div>
+  <div class="fields">
+    <span id="f-src" class="k">来源 -</span><span id="f-n" class="k">点数 -</span>
+    <span id="f-sha" class="k">SHA256 -</span><span id="f-frame" class="k">坐标系 -</span>
+  </div>
+</header>
+<main>
+  <div id="wrap"><canvas id="cv"></canvas><div id="hint">拖拽旋转 · 滚轮缩放 · 重置视角</div></div>
+  <aside>
+    <h2>帧选择</h2>
+    <div class="row"><input id="q-asset" type="text" placeholder="asset_id（bag:… 或 tsfile:…）" style="width:100%"></div>
+    <div class="row">
+      <label class="k">帧号 <input id="q-index" type="number" value="0" style="width:70px"></label>
+      <label class="k">最多点 <input id="q-max" type="number" value="60000" style="width:80px"></label>
+      <button id="q-load">加载</button>
+    </div>
+    <div class="row"><label class="k">着色 <select id="q-color">
+      <option value="z">按高度 Z</option><option value="dist">按距离</option>
+      <option value="intensity">按 intensity</option><option value="flat">单色</option></select></label>
+      <label class="k">点大小 <input id="q-size" type="range" min="1" max="6" value="2"></label>
+    </div>
+    <h2>帧元数据</h2>
+    <div id="meta" class="k">尚未加载</div>
+    <h2>说明</h2>
+    <div class="k" style="font-size:11px;line-height:1.7">
+      点云由真实 PointCloud2 字节解码（按 point_step / 字段 offset / datatype）。<br/>
+      显示 <code>原始点数</code> 与 <code>实际渲染点数</code>，不做示意替代。<br/>
+      tsfile 来源会校验帧 SHA256；bag 来源无 sha 字段。
+    </div>
+  </aside>
+</main>
+<script src="/nav_common.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+let DATA=null, cam={yaw:0.6,pitch:0.35,dist:40,center:[0,0,0]}, colorMode='z', psize=2;
+const cv=$('#cv'), ctx=cv.getContext('2d');
+function resize(){cv.width=cv.clientWidth*devicePixelRatio;cv.height=cv.clientHeight*devicePixelRatio;}
+addEventListener('resize',()=>{resize();draw();});
+function project(p,w,h){
+  const [cx,cy,cz]=cam.center;
+  let x=p[0]-cx,y=p[1]-cy,z=p[2]-cz;
+  const cy1=Math.cos(cam.yaw),sy1=Math.sin(cam.yaw);
+  let x1=x*cy1-y*sy1, y1=x*sy1+y*cy1;
+  const cp=Math.cos(cam.pitch),sp=Math.sin(cam.pitch);
+  let y2=y1*cp-z*sp, z2=y1*sp+z*cp;
+  const f=cam.dist/(cam.dist+z2+1e-6);
+  const S=(w*0.42)/cam.dist;
+  return [w/2+x1*f*S, h/2-y2*f*S, f];
+}
+function colorFor(p, i){
+  if(colorMode==='z'){const t=(p[2]+2)/6;return `hsl(${210-160*Math.max(0,Math.min(1,t))},85%,${45+25*Math.max(0,Math.min(1,t))}%)`;}
+  if(colorMode==='dist'){const d=Math.hypot(p[0],p[1]);const t=Math.min(1,d/25);return `hsl(${200-150*t},80%,60%)`;}
+  if(colorMode==='intensity'&&DATA.intensity){const t=Math.min(1,(DATA.intensity[i]||0)/255);return `hsl(${180-140*t},85%,${40+30*t}%)`;}
+  return '#7fd1ff';
+}
+function draw(){
+  if(!DATA) return;
+  const w=cv.width,h=cv.height;
+  ctx.fillStyle='#080c12'; ctx.fillRect(0,0,w,h);
+  const pts=DATA.points;
+  const order=[...Array(pts.length).keys()].sort((a,b)=>project(pts[a],w,h)[2]-project(pts[b],w,h)[2]);
+  const s=psize*devicePixelRatio;
+  for(const i of order){
+    const q=project(pts[i],w,h);
+    ctx.fillStyle=colorFor(pts[i],i);
+    ctx.fillRect(q[0],q[1],s,s);
+  }
+}
+async function load(){
+  const aid=$('#q-asset').value.trim(); const idx=+$('#q-index').value||0; const maxp=+$('#q-max').value||60000;
+  if(!aid){$('#meta').innerHTML='<span class="bad">请填写 asset_id</span>';return;}
+  $('#meta').textContent='加载中…';
+  const isBag=aid.startsWith('bag:');
+  const url=isBag
+    ? `/api/data/frame_bag?asset_id=${encodeURIComponent(aid)}&index=${idx}&max_points=${maxp}`
+    : `/api/data/frame_points?asset_id=${encodeURIComponent(aid)}&index=${idx}&max_points=${maxp}`;
+  const r=await (await fetch(url)).json();
+  if(!r.ok){$('#meta').innerHTML='<span class="bad">'+ (r.error||'加载失败') +'</span>';return;}
+  const d=r.data;
+  DATA={points:d.points, intensity:d.intensity};
+  resize();
+  // robust framing: median centre + 90th-percentile radius (ignores far outliers)
+  const P=DATA.points, n=P.length;
+  const med=a=>{const b=[...a].sort((x,y)=>x-y);return b[Math.floor(b.length/2)]||0;};
+  const cx=med(P.map(p=>p[0])), cy=med(P.map(p=>p[1])), cz=med(P.map(p=>p[2]));
+  const ds=P.map(p=>Math.hypot(p[0]-cx,p[1]-cy,p[2]-cz)).sort((a,b)=>a-b);
+  const r90=ds[Math.floor(ds.length*0.9)]||20;
+  cam.center=[cx,cy,cz]; cam.dist=Math.max(8, Math.min(120, r90*2.2));
+  $('#f-src').textContent='来源 '+(r.source||'-');
+  $('#f-n').textContent=`原始 ${d.n_original} · 渲染 ${d.n_rendered} (stride ${d.stride})`;
+  $('#f-frame').textContent='坐标系 '+(r.frame||d.frame_id||'-');
+  $('#f-sha').innerHTML = (d.sha256_match===undefined)
+    ? '<span class="tag warn">bag 帧无 sha 字段</span>'
+    : `<span class="tag ${d.sha256_match?'ok':'bad'}">SHA256 ${d.sha256_match?'通过':'不匹配'}</span>`;
+  $('#meta').innerHTML=`
+    <div>原始点数 <code>${d.n_original}</code> · 渲染点数 <code>${d.n_rendered}</code> · 抽稀步长 <code>${d.stride}</code></div>
+    <div>point_step <code>${d.point_step}</code> · 字段 <code>${(d.fields||[]).join(',')}</code></div>
+    <div>frame_id <code>${d.frame_id||'-'}</code>${d.header_stamp?` · header_stamp <code>${d.header_stamp}</code>`:''}${d.time_ns?` · time_ns <code>${d.time_ns}</code>`:''}</div>
+    ${d.bbox?`<div>范围 x[${d.bbox[0]},${d.bbox[1]}] y[${d.bbox[2]},${d.bbox[3]}] z[${d.bbox[4]},${d.bbox[5]}]</div>`:''}
+    ${d.sha256_actual?`<div class="k" style="word-break:break-all">sha ${d.sha256_actual.slice(0,32)}…</div>`:''}`;
+  draw();
+}
+$('#q-load').onclick=load;
+$('#q-color').onchange=e=>{colorMode=e.target.value;draw();};
+$('#q-size').oninput=e=>{psize=+e.target.value;draw();};
+$('#reset').onclick=()=>{cam.yaw=0.6;cam.pitch=0.35;draw();};
+$('#top').onclick=()=>{cam.pitch=1.45;draw();};
+$('#back').onclick=()=>location.href='/storage';
+cv.addEventListener('mousedown',e=>{let lx=e.clientX,ly=e.clientY;$('#wrap').classList.add('dragging');
+  const mv=ev=>{cam.yaw+=(ev.clientX-lx)*0.01;cam.pitch+=(ev.clientY-ly)*0.01;lx=ev.clientX;ly=ev.clientY;draw();};
+  const up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);$('#wrap').classList.remove('dragging');};
+  addEventListener('mousemove',mv);addEventListener('mouseup',up);});
+cv.addEventListener('wheel',e=>{e.preventDefault();cam.dist*=1+Math.sign(e.deltaY)*0.1;draw();},{passive:false});
+// prefill from query string (?asset_id=...&index=N)
+const qs=new URLSearchParams(location.search);
+if(qs.get('asset_id'))$('#q-asset').value=qs.get('asset_id');
+if(qs.get('index'))$('#q-index').value=qs.get('index');
+if($('#q-asset').value) load();
+</script>
+</body></html>
