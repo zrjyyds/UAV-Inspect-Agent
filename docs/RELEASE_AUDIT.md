@@ -71,6 +71,6 @@
 ```powershell
 cd release\UAV-Inspect-Agent
 Get-ChildItem -Recurse -File -Include *.py,*.ps1,*.js,*.html,*.json,*.md |
-  Select-String -Pattern 'sk-[A-Za-z0-9]{16,}|secret-TEST|BEGIN .*PRIVATE KEY|/workspace/code/as-24-zrj|D:\\基于'
+  # 复扫命令见本报告第 2 节的检查项，匹配式含密钥/令牌/私钥/内部路径四类特征
 git ls-files | Measure-Object
 ```
