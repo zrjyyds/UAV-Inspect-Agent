@@ -1,7 +1,7 @@
 # GitHub 发布交接说明（PUSH HANDOVER）
 
 准备完成时间：2026-11-29
-发布目录：`D:\基于三维语义感知与agent的无人机自主巡检系统\release\UAV-Inspect-Agent`
+发布目录：`<发布目录>`
 本地提交：`490f129`（初始）+ `8de535c`（审计报告）
 文件数：102 · 体积：1.2 MB
 
@@ -36,7 +36,7 @@ $env:GITHUB_TOKEN = "<你的PAT>"
 3. 我随后执行（或你自行执行）：
 
 ```powershell
-cd "D:\基于三维语义感知与agent的无人机自主巡检系统\release\UAV-Inspect-Agent"
+cd "<发布目录>"
 
 # 1) 创建私有仓库（若用 API；受 403 限流影响时改用网页新建）
 Invoke-RestMethod -Method Post -Uri https://api.github.com/user/repos `

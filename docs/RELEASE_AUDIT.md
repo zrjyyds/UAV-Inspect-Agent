@@ -2,7 +2,7 @@
 
 - 日期：2026-11-29
 - 来源：远程 `/opt/uav-inspect-agent`（冻结 HEAD `28eb60c`）与本地 `local_agent`（冻结 HEAD `bb06b88`）
-- 发布目录：`D:\基于三维语义感知与agent的无人机自主巡检系统\release\UAV-Inspect-Agent`
+- 发布目录：`<发布目录>`
 - 本地发布提交：`490f129`
 
 ## 1. 打包方式：白名单快照（未推送原始仓库历史）
